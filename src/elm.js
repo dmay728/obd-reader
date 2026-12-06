@@ -106,12 +106,14 @@ export function parseFrames(lines, protocol) {
 /**
  * Reassemble frames into messages per ECU (ISO-TP for CAN).
  * Returns { messages, incomplete }: messages is Map<ecu, Array<number[]>> in the order ECUs
- * first answered; incomplete is true when a multi-frame message was cut short. What arrived of
- * it is still in messages, so the caller must say the data is partial.
+ * first answered; incomplete is true when bytes or frames are missing: a frame shorter than
+ * its declared length, a multi-frame message cut short, or frames lost from its start or
+ * middle. What did arrive is still in messages, so the caller must say the data is partial.
  */
 export function assembleMessages(frames) {
   const out = new Map();
-  const pending = new Map(); // ecu -> { length, data }
+  const pending = new Map(); // ecu -> { length, data, next: sequence number of the next frame }
+  let incomplete = false;
   const push = (ecu, msg) => {
     if (!out.has(ecu)) out.set(ecu, []);
     out.get(ecu).push(msg);
@@ -125,13 +127,21 @@ export function assembleMessages(frames) {
     const type = bytes[0] >> 4;
     if (type === 0) {
       const len = bytes[0] & 0x0f;
+      if (bytes.length - 1 < len) incomplete = true;
       push(ecu, bytes.slice(1, 1 + len));
-    } else if (type === 1 && bytes.length >= 2) {
+    } else if (type === 1) {
+      if (bytes.length < 2 || pending.has(ecu)) incomplete = true; // no length, or the last one never finished
+      if (bytes.length < 2) continue;
       const length = ((bytes[0] & 0x0f) << 8) | bytes[1];
-      pending.set(ecu, { length, data: bytes.slice(2) });
+      pending.set(ecu, { length, data: bytes.slice(2), next: 1 });
     } else if (type === 2) {
       const p = pending.get(ecu);
-      if (!p) continue;
+      if (!p) {
+        incomplete = true; // its first frame is missing
+        continue;
+      }
+      if ((bytes[0] & 0x0f) !== p.next) incomplete = true; // a frame in between is missing
+      p.next = (p.next + 1) & 0x0f;
       p.data.push(...bytes.slice(1));
       if (p.data.length >= p.length) {
         push(ecu, p.data.slice(0, p.length));
@@ -142,7 +152,7 @@ export function assembleMessages(frames) {
   }
   // A multi-frame message cut short still carries usable data.
   for (const [ecu, p] of pending) push(ecu, p.data);
-  return { messages: out, incomplete: pending.size > 0 };
+  return { messages: out, incomplete: incomplete || pending.size > 0 };
 }
 
 /** Parse a raw ELM response straight to messages per ECU. incomplete: a message was cut short. */

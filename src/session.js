@@ -151,7 +151,7 @@ export class ObdSession {
     for (let base = 0x00; base <= 0xc0; base += 0x20) {
       const cmd = service === 0x02 ? `02${hex(base)}00` : `01${hex(base)}`;
       const res = await this.#request(cmd);
-      const answers = extractPid(res.messages, service, base).filter((a) => !ecu || a.ecu === ecu);
+      const answers = extractPid(res.messages, service, base).filter((a) => a.data.length >= 4 && (!ecu || a.ecu === ecu));
       if (!answers.length) {
         error = failure(res);
         break;
@@ -170,7 +170,7 @@ export class ObdSession {
   /** MIL status, number of stored codes and readiness monitors (service 01 PID 01). */
   async status() {
     const res = await this.#request('0101');
-    const answers = extractPid(res.messages, 0x01, 0x01);
+    const answers = extractPid(res.messages, 0x01, 0x01).filter((a) => a.data.length >= 4);
     if (!answers.length) return { error: res.error ?? res.problem ?? 'No answer' };
     // Combine ECUs: MIL on if any ECU says so; counts add up; a monitor is ready only if every
     // ECU that runs it says so. Not every ECU runs monitors, and any of them may answer first.

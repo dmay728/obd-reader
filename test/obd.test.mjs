@@ -429,3 +429,24 @@ test('the car counts as connected only when it answered the 0100 request', async
   await s.probe();
   assert.equal((await s.connectVehicle()).ok, false);
 });
+
+test('a reply with bytes or frames missing is reported as cut short', async () => {
+  const cut = (raw, cmd) => parseResponse(`${raw}\r>`, cmd, '6').incomplete;
+  assert.equal(cut('7E8 06 43 02', '03'), true); // single frame declares 6 bytes, 2 arrived
+  assert.equal(cut('7E8 02 43 00', '03'), false); // an unpadded frame is complete
+  assert.equal(cut('7E8 10', '03'), true); // first frame without its length
+  assert.equal(cut('7E8 02 43 00 00 00 00 00 00\r7E9 21 03 00 C1 23 00 00 00', '03'), true); // 7E9 lost its first frame
+  assert.equal(cut('7E8 10 14 49 02 01 31 47 31\r7E8 22 37 32 35 32 33 36 37\r7E8 22 37 32 35 32 33 36 37', '0902'), true); // frame 21 missing
+
+  const car = { '03': '7E8 06 43 02', '0101': '7E8 06 41 01 82', '0100': '7E8 06 41 00 BE' };
+  const s = new ObdSession(simulatedLink('elm', () => {}, { car }), { timeScale: 0.05 });
+  await s.probe();
+  s.protocol = '6';
+  const codes = await s.readCodes();
+  assert.deepEqual(codes.stored.codes, []);
+  assert.match(codes.stored.error, /cut short/i);
+  assert.match((await s.status()).error, /cut short/i);
+  const list = await s.supported();
+  assert.deepEqual(list.pids, []);
+  assert.match(list.error, /cut short/i);
+});
