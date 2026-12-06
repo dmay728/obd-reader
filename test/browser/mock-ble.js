@@ -31,7 +31,7 @@
   const props = (o) => Object.assign({ read: false, write: false, writeWithoutResponse: false, notify: false, indicate: false }, o);
   const uuid16 = (n) => `0000${n.toString(16).padStart(4, '0')}-0000-1000-8000-00805f9b34fb`;
   function reply(cmd) {
-    if (KIND === 'silent' || DROP.includes(cmd)) return null;
+    if (KIND === 'silent' || window.__MOCK_SILENT_NEXT || DROP.includes(cmd)) return null;
     if (cmd === 'ATZ') { echo = true; return '\r\rELM327 v1.5'; }
     if (cmd === 'ATI') return 'ELM327 v1.5';
     if (cmd === 'ATE0') { echo = false; return 'OK'; }
@@ -71,7 +71,9 @@
   ].map((s) => ({ uuid: s.uuid, getCharacteristics: async () => s.chars,
     getCharacteristic: async (u) => { const c = s.chars.find((c) => c.uuid === uuid16(u)); if (!c) throw new Error('nf'); return c; } }));
   let connected = false;
-  const device = { name: 'HT500', id: 'mock-1', addEventListener: () => {},
-    gatt: { get connected() { return connected; }, connect: async () => { connected = true; return { getPrimaryServices: async () => services }; }, disconnect: () => { connected = false; } } };
+  const onDisconnect = [];
+  const device = { name: 'HT500', id: 'mock-1', addEventListener: (ev, fn) => { if (ev === 'gattserverdisconnected') onDisconnect.push(fn); },
+    gatt: { get connected() { return connected; }, connect: async () => { connected = true; return { getPrimaryServices: async () => services }; },
+      disconnect: () => { connected = false; onDisconnect.splice(0).forEach((fn) => fn()); } } };
   Object.defineProperty(navigator, 'bluetooth', { value: { requestDevice: async (opts) => { window.__requestOpts = opts; return device; } } });
 })();

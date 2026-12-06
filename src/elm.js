@@ -104,8 +104,10 @@ export function parseFrames(lines, protocol) {
 }
 
 /**
- * Reassemble frames into complete messages per ECU (ISO-TP for CAN).
- * Returns Map<ecu, Array<number[]>>, in the order ECUs first answered.
+ * Reassemble frames into messages per ECU (ISO-TP for CAN).
+ * Returns { messages, incomplete }: messages is Map<ecu, Array<number[]>> in the order ECUs
+ * first answered; incomplete is true when a multi-frame message was cut short. What arrived of
+ * it is still in messages, so the caller must say the data is partial.
  */
 export function assembleMessages(frames) {
   const out = new Map();
@@ -140,14 +142,14 @@ export function assembleMessages(frames) {
   }
   // A multi-frame message cut short still carries usable data.
   for (const [ecu, p] of pending) push(ecu, p.data);
-  return out;
+  return { messages: out, incomplete: pending.size > 0 };
 }
 
-/** Parse a raw ELM response straight to messages per ECU. */
+/** Parse a raw ELM response straight to messages per ECU. incomplete: a message was cut short. */
 export function parseResponse(raw, command, protocol) {
   const { lines, error } = cleanResponse(raw, command);
-  const messages = assembleMessages(parseFrames(lines, protocol));
-  return { messages, error, lines };
+  const { messages, incomplete } = assembleMessages(parseFrames(lines, protocol));
+  return { messages, error, lines, incomplete };
 }
 
 const requestBytes = (command) => (command.replace(/\s+/g, '').match(/../g) ?? []).map((h) => parseInt(h, 16));

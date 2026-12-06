@@ -325,3 +325,22 @@ test('a browser that does not report characteristic properties still finds a kno
   // With nothing known about an unknown layout, do not guess where to write.
   assert.equal(chooseWriteCharacteristic([{ uuid: 'abcd', chars: [bare('abce')] }]), null);
 });
+
+test('a multi-frame reply that is cut short is reported, not shown as the whole list', async () => {
+  // Only the first frame arrives: it declares four codes (0A bytes) but carries two.
+  const first = '7E8 10 0A 43 04 01 33 04 20';
+  assert.equal(parseResponse(`${first}\r>`, '03', '6').incomplete, true);
+  assert.equal(parseResponse(`${first}\r7E8 21 03 00 C1 23 00 00 00\r>`, '03', '6').incomplete, false);
+  assert.equal(parseResponse('7E8 02 43 00 00 00 00 00 00\r>', '03', '6').incomplete, false);
+
+  const car = { '03': first, '0902': '7E8 10 14 49 02 01 31 47 31' };
+  const link = simulatedLink('elm', () => {}, { car });
+  const s = new ObdSession(link, { timeScale: 0.05 });
+  await s.probe();
+  s.protocol = '6';
+  const codes = await s.readCodes();
+  assert.deepEqual(codes.stored.codes.map((c) => c.code), ['P0133', 'P0420']);
+  assert.match(codes.stored.error, /cut short/i);
+  assert.equal(codes.pending.error, null);
+  assert.equal(await s.vin(), null); // three characters of a VIN are not a VIN
+});

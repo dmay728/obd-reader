@@ -183,8 +183,7 @@ async function connect() {
       log,
     });
     state.adapter = adapter;
-    state.probe = state.car = state.vin = state.voltage = state.freeze = null;
-    state.liveValues.clear();
+    resetReadings();
     const info = await adapter.connect(extra);
     state.deviceName = info.name;
     state.link = new PromptLink((b) => adapter.write(b), {
@@ -213,6 +212,20 @@ async function connect() {
     renderAdapter();
     await connectCar();
   });
+}
+
+/** Forget everything read over the previous connection, on screen too: it may be another car's. */
+function resetReadings() {
+  state.probe = state.car = state.vin = state.voltage = state.freeze = null;
+  state.supported = [];
+  state.selected = new Set();
+  state.liveValues.clear();
+  $('not-elm').hidden = true;
+  $('mil-line').textContent = 'Connect to read codes.';
+  $('mil-line').className = 'muted';
+  for (const id of ['codes', 'readiness', 'freeze', 'live-table', 'live-rate']) $(id).textContent = '';
+  $('live-choices').innerHTML = '<span class="muted">Connect to the car first.</span>';
+  $('clear-confirm').hidden = true;
 }
 
 async function connectCar() {
@@ -274,11 +287,15 @@ function renderCodes(status, codes) {
   let html = '';
   for (const [kind, title, help] of kinds) {
     const r = codes[kind];
-    // A read that failed has no count: "0" would say the car is clean.
-    const count = r.error && !r.codes.length ? '?' : r.codes.length;
+    // A read that failed has no count ("0" would say the car is clean), and one that was cut
+    // short has at least the codes that arrived.
+    const count = !r.error ? r.codes.length : r.codes.length ? `${r.codes.length}+` : '?';
     html += `<h2 style="margin-top:14px">${title} (${count})</h2><p class="muted" style="margin:0">${help}</p>`;
     if (!r.supported) html += '<p class="muted">Not supported by this car.</p>';
-    else if (r.error) html += `<p class="read-error">Could not read these codes: ${escape(r.error)}. Tap Read codes to try again.</p>`;
+    else if (r.error) {
+      const what = r.codes.length ? 'This list may be incomplete' : 'Could not read these codes';
+      html += `<p class="read-error">${what}: ${escape(r.error)}. Tap Read codes to try again.</p>`;
+    }
     if (r.codes.length) {
       html += '<ul class="codes">';
       for (const { ecu, code } of r.codes) {
@@ -349,6 +366,11 @@ async function toggleLive() {
   setStatus('Live data running.');
   try {
     while (state.live && state.adapter?.connected) {
+      if (!state.selected.size) {
+        // Nothing left to ask for: without this the loop would spin without ever yielding.
+        setStatus('Live data stopped: no readings are chosen.');
+        break;
+      }
       const t = Date.now();
       for (const pid of [...state.selected]) {
         if (!state.live) break;

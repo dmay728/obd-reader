@@ -57,6 +57,15 @@ with sync_playwright() as p:
             page.screenshot(path=str(OUT / 'obd-live.png'), full_page=True)
             page.click('#btn-live')
             page.wait_for_function("document.getElementById('btn-live').textContent.includes('Start')", timeout=15000)
+            # Unticking every reading while live data runs must stop it, not hang the page.
+            page.click('#btn-live')
+            page.wait_for_function("document.getElementById('live-rate').textContent.includes('Updating')", timeout=15000)
+            page.click('#tab-live summary')
+            ticked = page.locator('#live-choices input:checked')
+            while ticked.count():
+                ticked.first.uncheck(timeout=5000)
+            page.wait_for_function("document.getElementById('btn-live').textContent.includes('Start')", timeout=5000)
+            print('live stops when nothing is chosen:', page.inner_text('#status'))
             page.click('[data-tab=freeze]')
             page.click('#btn-freeze')
             page.wait_for_function("document.getElementById('status').textContent.includes('Freeze frame read')", timeout=15000)
@@ -67,6 +76,15 @@ with sync_playwright() as p:
             page.wait_for_function("document.getElementById('status').textContent.includes('Codes cleared')", timeout=15000)
             print('after clear:', page.inner_text('#status'))
             print('optionalServices count:', page.evaluate('window.__requestOpts.optionalServices.length'))
+            # Reconnecting must not leave the previous connection's readings on screen.
+            page.evaluate("window.__MOCK_SILENT_NEXT = true")
+            page.click('#btn-disconnect')
+            page.click('#btn-connect')
+            page.wait_for_function("document.getElementById('status').textContent.includes('does not speak ELM327')", timeout=40000)
+            stale = {k: page.inner_text(k).strip() for k in ['#freeze', '#codes', '#readiness', '#live-table']}
+            print('readings left after reconnecting:', {k: v[:40] for k, v in stale.items() if v})
+            if any(stale.values()):
+                errors.append(f'readings from the previous connection are still shown: {[k for k, v in stale.items() if v]}')
         else:
             page.wait_for_function("document.getElementById('status').textContent.includes('does not speak ELM327')", timeout=40000)
             print('silent status:', page.inner_text('#status'))

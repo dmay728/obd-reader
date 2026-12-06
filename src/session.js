@@ -109,8 +109,9 @@ export class ObdSession {
   /**
    * Send an OBD request. Returns the parsed reply plus `problem`: null when a message answers
    * the request or the adapter gave an ELM error (in `error`), otherwise why there is no answer.
-   * Callers must report a problem, never treat it as "nothing to report". `refused` is the
-   * car's response code when it refused the request, else null.
+   * Callers must report a problem, never treat it as "nothing to report". A reply that was cut
+   * short is a problem even though part of it was read. `refused` is the car's response code
+   * when it refused the request, else null.
    * A reply to some other request means we are out of step with the adapter (a late reply
    * arrived), so the line is left to go quiet and the request is sent once more.
    */
@@ -130,6 +131,7 @@ export class ObdSession {
     const refused = answered ? null : refusalCode(parsed.messages, cmd);
     let problem = null;
     if (refused !== null) problem = `the car refused the request (${REFUSALS[refused] ?? `code ${hex(refused)}`})`;
+    else if (parsed.incomplete) problem = 'the reply was cut short';
     else if (!answered && !parsed.error) {
       if (parsed.messages.size) problem = OUT_OF_STEP;
       else if (res.timedOut) problem = 'no reply from the adapter';
@@ -192,7 +194,7 @@ export class ObdSession {
 
   async vin() {
     const res = await this.#request('0902', 8000);
-    return extractVin(res.messages);
+    return res.incomplete ? null : extractVin(res.messages);
   }
 
   /** Read one service 01 PID. Returns { pid, name, value, unit, ecu } or null. */
@@ -234,8 +236,8 @@ export class ObdSession {
  * report, which is not a failure; a timeout or an unreadable reply is.
  */
 function failure(res) {
-  if (res.error) return /NO DATA/i.test(res.error) ? null : res.error;
-  return res.problem;
+  const error = res.error && !/NO DATA/i.test(res.error) ? res.error : null;
+  return error ?? res.problem;
 }
 
 function hex(n) {
