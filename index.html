@@ -60,6 +60,7 @@
     background: var(--bg); border-radius: 8px; padding: 8px; margin: 8px 0 0; }
   textarea { width: 100%; height: 160px; font: 11px var(--mono); }
   .confirm { margin-top: 10px; padding: 10px; border-radius: 10px; background: var(--bad-bg); }
+  .read-error { margin: 6px 0; padding: 8px 10px; border-radius: 8px; background: var(--bad-bg); color: var(--bad); font-size: 14px; }
   .units { font-size: 13px; padding: 6px 10px; min-height: 32px; }
   [hidden] { display: none !important; }
 </style>
@@ -84,7 +85,7 @@
     </div>
     <details style="margin-top:10px">
       <summary class="muted">Advanced</summary>
-      <p class="muted">Extra BLE service UUIDs to look in (comma-separated, e.g. <code>FFE0</code>). Use this if the log says no data service was found.</p>
+      <p class="muted">Extra BLE service UUIDs to look in (comma-separated, e.g. <code>FFE0</code>). Use this if the page says no data service was found: a web page only sees the services it asks for, so read the adapter's service UUIDs with a free scanner app (<b>nRF Connect</b> or <b>LightBlue</b>) and enter them here.</p>
       <input type="text" id="extra-uuids" placeholder="e.g. FFE0, 0000ae30-0000-1000-8000-00805f9b34fb" autocomplete="off" autocapitalize="off" spellcheck="false">
     </details>
   </section>
@@ -150,7 +151,7 @@
       <button id="btn-copy" class="secondary">Copy</button>
       <button id="btn-log-clear" class="secondary">Clear</button>
     </div>
-    <p class="muted">The log records everything sent to and received from the adapter, including your VIN once it's read.</p>
+    <p class="muted">The log records everything sent to and received from the adapter, including your VIN once it's read. It is kept on this phone, so a reload doesn't lose it, until you tap Clear.</p>
     <textarea id="log-export" hidden readonly></textarea>
     <div class="row" style="margin-top:8px">
       <select id="cmd-mode"><option value="text">ELM command</option><option value="hex">Raw hex bytes</option></select>

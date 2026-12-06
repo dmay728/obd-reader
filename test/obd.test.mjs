@@ -2,7 +2,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 
 import { decodeDtc, describeDtc } from '../src/dtc.js';
-import { cleanResponse, parseResponse, extractDtcs, extractPid, extractVin, isCanProtocol } from '../src/elm.js';
+import { answersCommand, refusalCode, cleanResponse, parseResponse, extractDtcs, extractPid, extractVin, isCanProtocol } from '../src/elm.js';
 import { PIDS, decodeMonitorStatus, decodeSupported, formatValue } from '../src/pids.js';
 import { ObdSession } from '../src/session.js';
 import { simulatedLink } from './elm-sim.mjs';
@@ -220,4 +220,108 @@ test('chooseWriteCharacteristic prefers known serial pairs over guesses', async 
   assert.equal(guess.service, 'ffc0');
   assert.match(guess.reason, /guessed/);
   assert.equal(chooseWriteCharacteristic([services[1]]), null);
+});
+
+// A failed read must never look like "no codes": that is the one wrong answer a code reader
+// cannot give. The next three tests cover the ways a reply can fail to be an answer.
+
+test('a late reply is not read as the answer to the next request', async () => {
+  // The first OBD reply arrives after its request timed out (250 ms here). A real ELM327 answers
+  // in order, so without resynchronising every later request would read the previous reply.
+  const link = simulatedLink('elm', () => {}, { lateFirstMs: 400 });
+  const s = new ObdSession(link, { timeScale: 0.05 });
+  await s.probe();
+  s.protocol = '6';
+  assert.equal(await s.readPid(0x0c), null); // timed out
+  const status = await s.status();
+  assert.equal(status.error, undefined);
+  assert.equal(status.dtcCount, 2);
+  const codes = await s.readCodes();
+  assert.deepEqual(codes.stored.codes.map((c) => c.code), ['P0133', 'P0420', 'P0300', 'U0123']);
+  assert.deepEqual(codes.pending.codes.map((c) => c.code), ['P0171']);
+  assert.equal((await s.readPid(0x0c)).value, 1726);
+});
+
+test('a code read that gets no reply is an error, not "no codes"', async () => {
+  const link = simulatedLink('elm', () => {}, { drop: ['03'] });
+  const s = new ObdSession(link, { timeScale: 0.01 });
+  await s.probe();
+  s.protocol = '6';
+  const codes = await s.readCodes();
+  assert.deepEqual(codes.stored.codes, []);
+  assert.match(codes.stored.error, /no reply/i);
+  assert.deepEqual(codes.pending.codes.map((c) => c.code), ['P0171']);
+  assert.equal(codes.pending.error, null);
+  assert.equal(codes.permanent.error, null); // NO DATA: nothing to report, not a failure
+});
+
+test('a reply the parser cannot read is an error, not "no codes"', async () => {
+  // What an adapter that ignored ATH1 sends for a multi-frame reply: a length line, then
+  // numbered lines. Not parsed yet (see PLAN.md), so it must be reported, not shown as empty.
+  const car = { '03': '00A\r0: 43 04 01 33 04 20\r1: 03 00 C1 23 00 00 00' };
+  const link = simulatedLink('elm', () => {}, { car });
+  const s = new ObdSession(link, { timeScale: 0.05 });
+  await s.probe();
+  s.protocol = '6';
+  const codes = await s.readCodes();
+  assert.deepEqual(codes.stored.codes, []);
+  assert.match(codes.stored.error, /not understood/i);
+});
+
+test('a freeze frame read that gets no reply is an error, not "no freeze frame"', async () => {
+  const link = simulatedLink('elm', () => {}, { drop: ['020200'] });
+  const s = new ObdSession(link, { timeScale: 0.01 });
+  await s.probe();
+  s.protocol = '6';
+  const ff = await s.freezeFrame();
+  assert.equal(ff.code, null);
+  assert.match(ff.error, /no reply/i);
+});
+
+test('answersCommand matches a reply to its request', () => {
+  const m = (raw, cmd) => answersCommand(parseResponse(raw, cmd, '6').messages, cmd);
+  assert.equal(m('7E8 04 41 0C 1A F8 00 00 00\r>', '010C'), true);
+  assert.equal(m('7E8 04 41 0C 1A F8 00 00 00\r>', '0105'), false); // another PID's reply
+  assert.equal(m('7E8 06 41 01 82 07 65 04 00\r>', '03'), false); // another service's reply
+  assert.equal(m('7E8 02 43 00 00 00 00 00 00\r>', '03'), true);
+  assert.equal(m('7E8 05 42 02 00 01 33 00 00\r>', '020200'), true);
+  assert.equal(m('7E8 03 7F 04 22 00 00 00 00\r>', '04'), false); // a refusal: see refusalCode
+  assert.equal(m('NO DATA\r>', '03'), false);
+  const refused = (raw, cmd) => refusalCode(parseResponse(raw, cmd, '6').messages, cmd);
+  assert.equal(refused('7E8 03 7F 04 22 00 00 00 00\r>', '04'), 0x22);
+  assert.equal(refused('7E8 03 7F 04 22 00 00 00 00\r>', '03'), null); // refuses another service
+  assert.equal(refused('7E8 02 43 00 00 00 00 00 00\r>', '03'), null);
+});
+
+test('a request the car refuses is reported, not shown as "no codes"', async () => {
+  const car = {
+    '03': '7E8 03 7F 03 22 00 00 00 00', // conditions not correct
+    '0A': '7E8 03 7F 0A 11 00 00 00 00', // service not supported
+    '04': '7E8 03 7F 04 22 00 00 00 00',
+  };
+  const link = simulatedLink('elm', () => {}, { car });
+  const s = new ObdSession(link, { timeScale: 0.05 });
+  await s.probe();
+  s.protocol = '6';
+  const codes = await s.readCodes();
+  assert.match(codes.stored.error, /refused.*conditions not correct/i);
+  assert.equal(codes.stored.supported, true);
+  assert.equal(codes.permanent.supported, false);
+  assert.deepEqual(codes.pending.codes.map((c) => c.code), ['P0171']);
+  const cleared = await s.clearCodes();
+  assert.equal(cleared.ok, false);
+  assert.match(cleared.error, /refused.*conditions not correct/i);
+  assert.deepEqual(link.sent.filter((c) => c === '03'), ['03']); // a refusal is not retried
+});
+
+test('a browser that does not report characteristic properties still finds a known channel', async () => {
+  const { chooseWriteCharacteristic } = await import('../src/ble.js');
+  const bare = (uuid) => ({ uuid: `0000${uuid}-0000-1000-8000-00805f9b34fb` });
+  const pick = chooseWriteCharacteristic([
+    { uuid: 'ffe0', chars: [bare('ffe4')] },
+    { uuid: 'ffe5', chars: [bare('ffe9')] },
+  ]);
+  assert.equal(pick.service, 'ffe5');
+  // With nothing known about an unknown layout, do not guess where to write.
+  assert.equal(chooseWriteCharacteristic([{ uuid: 'abcd', chars: [bare('abce')] }]), null);
 });

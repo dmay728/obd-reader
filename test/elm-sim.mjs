@@ -19,10 +19,18 @@ const CAR = {
   '020500': '7E8 04 42 05 00 5A 00 00 00',
 };
 
-/** Returns a PromptLink wired to a simulated adapter. kind: 'elm' | 'silent'. */
-export function simulatedLink(kind = 'elm', log = () => {}) {
+/**
+ * Returns a PromptLink wired to a simulated adapter. kind: 'elm' | 'silent'.
+ * Like a real ELM327 it answers strictly in order. Options, for failure tests:
+ *   lateFirstMs: delay before the first OBD (non-AT) reply, so that request times out;
+ *   drop: commands that get no reply at all;
+ *   car: replies that override or add to the simulated car's.
+ */
+export function simulatedLink(kind = 'elm', log = () => {}, { lateFirstMs = 0, drop = [], car = {} } = {}) {
   let echo = true;
   let line = '';
+  let obdCount = 0;
+  let freeAt = 0; // when the adapter finishes the reply it is working on
   const sent = [];
   const link = new PromptLink(
     async (bytes) => {
@@ -34,7 +42,7 @@ export function simulatedLink(kind = 'elm', log = () => {}) {
         const cmd = line.trim().toUpperCase().replace(/\s+/g, '');
         line = '';
         sent.push(cmd);
-        if (kind === 'silent') continue;
+        if (kind === 'silent' || drop.includes(cmd)) continue;
         let reply;
         if (cmd === 'ATZ') {
           echo = true;
@@ -46,13 +54,15 @@ export function simulatedLink(kind = 'elm', log = () => {}) {
         } else if (cmd === 'ATDPN') reply = 'A6';
         else if (cmd === 'ATRV') reply = '12.6V';
         else if (cmd.startsWith('AT')) reply = 'OK';
-        else reply = CAR[cmd] ?? 'NO DATA';
+        else reply = car[cmd] ?? CAR[cmd] ?? 'NO DATA';
+        const late = !cmd.startsWith('AT') && ++obdCount === 1 ? lateFirstMs : 0;
         const out = `${echo ? `${cmd}\r` : ''}${reply}\r\r>`;
-        // Deliver like BLE notifications: 20-byte chunks, asynchronously.
+        // Deliver like BLE notifications: 20-byte chunks, asynchronously, one reply after another.
         const data = new TextEncoder().encode(out);
+        freeAt = Math.max(Date.now(), freeAt) + 1 + late;
         setTimeout(() => {
           for (let i = 0; i < data.length; i += 20) link.receive(data.slice(i, i + 20));
-        }, 1);
+        }, freeAt - Date.now());
       }
     },
     { log },

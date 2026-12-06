@@ -1,6 +1,7 @@
 """Browser smoke test: loads the page in headless Chromium with a fake BLE adapter
 (test/browser/mock-ble.js) and drives connect, codes, live data, freeze frame and clear,
-then checks the "not ELM327" path with a silent adapter.
+then checks the "not ELM327" path with a silent adapter, that the log survives a reload,
+and that a code read with no reply is shown as an error rather than as "0 codes".
 
 Usage: python3 test/browser/smoke.py   (needs: pip install playwright; playwright install chromium,
 or set CHROME_PATH to an installed Chrome). Screenshots go to the system temp folder.
@@ -25,14 +26,24 @@ mock = (HERE / 'mock-ble.js').read_text()
 errors = []
 with sync_playwright() as p:
     b = p.chromium.launch(executable_path=os.environ.get('CHROME_PATH') or None)
-    for kind in ['elm', 'silent']:
+    for kind in ['elm', 'silent', 'no-reply-to-03']:
         page = b.new_page(viewport={'width': 390, 'height': 844}, device_scale_factor=2)
         page.on('console', lambda m: m.type == 'error' and errors.append(m.text))
         page.on('pageerror', lambda e: errors.append(str(e)))
-        page.add_init_script(f"window.__MOCK_KIND = {json.dumps(kind)};\n" + mock)
+        drop = ['03'] if kind == 'no-reply-to-03' else []
+        mock_kind = 'silent' if kind == 'silent' else 'elm'
+        page.add_init_script(f"window.__MOCK_KIND = {json.dumps(mock_kind)}; window.__MOCK_DROP = {json.dumps(drop)};\n" + mock)
         page.goto(f'http://127.0.0.1:{PORT}/index.html')
         page.click('#btn-connect')
-        if kind == 'elm':
+        if kind == 'no-reply-to-03':
+            page.wait_for_function("document.getElementById('status').textContent.includes('Connected to the car')", timeout=60000)
+            codes = page.inner_text('#codes')
+            print('no reply to 03:', codes.replace('\n', ' | ')[:200])
+            if 'Stored codes (?)' not in codes or 'Could not read these codes' not in codes:
+                errors.append('a stored-code read with no reply was not shown as an error')
+            if 'Pending codes (1)' not in codes:
+                errors.append('pending codes were not read after the failed stored-code read')
+        elif kind == 'elm':
             page.wait_for_function("document.getElementById('status').textContent.includes('Connected to the car')", timeout=30000)
             print('status:', page.inner_text('#status'))
             print('adapter:', page.inner_text('#adapter-info').replace('\n', ' | '))
@@ -64,8 +75,20 @@ with sync_playwright() as p:
             txt = page.input_value('#log-export') if page.is_visible('#log-export') else '(clipboard)'
             print('log export first lines:', txt.splitlines()[:7])
             page.screenshot(path=str(OUT / 'obd-silent.png'), full_page=True)
+            page.reload()
+            page.wait_for_function("document.getElementById('log').textContent.includes('earlier session')", timeout=5000)
+            kept = page.inner_text('#log')
+            print('log after reload keeps the probe:', 'Chosen device' in kept and 'not ELM327' in kept)
+            if 'Chosen device' not in kept or 'not ELM327' not in kept:
+                errors.append('the log did not survive a reload')
+            page.click('[data-tab=log]')
+            page.click('#btn-log-clear')
+            page.reload()
+            page.wait_for_function("document.getElementById('log').textContent.includes('loaded')", timeout=5000)
+            if 'earlier session' in page.inner_text('#log'):
+                errors.append('Clear did not remove the saved log')
         page.close()
     b.close()
-print('console errors:', errors)
+print('errors:', errors)
 print('screenshots in', OUT)
 sys.exit(1 if errors else 0)

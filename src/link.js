@@ -36,7 +36,27 @@ export class PromptLink {
    * Resolves { text, timedOut, ms }. Commands are serialized.
    */
   command(cmd, timeoutMs = 3000) {
-    const run = () => this.#run(cmd, timeoutMs);
+    return this.#enqueue(() => this.#run(cmd, timeoutMs));
+  }
+
+  /**
+   * Wait until nothing has arrived for quietMs (giving up after maxMs) and drop what did.
+   * For use after a command timed out: its reply may still be on the way, and would otherwise
+   * be read as the answer to the next command.
+   */
+  settle(quietMs = 500, maxMs = 5000) {
+    return this.#enqueue(async () => {
+      const giveUp = Date.now() + maxMs;
+      let seen;
+      do {
+        seen = this.bytesReceived;
+        await new Promise((resolve) => setTimeout(resolve, quietMs));
+      } while (seen !== this.bytesReceived && Date.now() < giveUp);
+      this.buffer = '';
+    });
+  }
+
+  #enqueue(run) {
     const result = this.queue.then(run, run);
     this.queue = result.catch(() => {});
     return result;

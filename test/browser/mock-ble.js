@@ -1,6 +1,7 @@
 // Injected before page scripts: a fake navigator.bluetooth with an RF-Star-style adapter.
 (() => {
   const KIND = window.__MOCK_KIND || 'elm';
+  const DROP = window.__MOCK_DROP || []; // commands that get no reply at all
   const CAR = {
     '0100': 'SEARCHING...\r7E8 06 41 00 BE 3F A8 13 00\r7E9 06 41 00 98 18 80 11 00',
     '0120': '7E8 06 41 20 80 00 00 00 00',
@@ -30,7 +31,7 @@
   const props = (o) => Object.assign({ read: false, write: false, writeWithoutResponse: false, notify: false, indicate: false }, o);
   const uuid16 = (n) => `0000${n.toString(16).padStart(4, '0')}-0000-1000-8000-00805f9b34fb`;
   function reply(cmd) {
-    if (KIND === 'silent') return null;
+    if (KIND === 'silent' || DROP.includes(cmd)) return null;
     if (cmd === 'ATZ') { echo = true; return '\r\rELM327 v1.5'; }
     if (cmd === 'ATI') return 'ELM327 v1.5';
     if (cmd === 'ATE0') { echo = false; return 'OK'; }

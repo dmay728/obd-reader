@@ -32,16 +32,66 @@ const started = Date.now();
 const logLines = [];
 let logRenderQueued = false;
 
+// The log is the one thing a trip to the car must bring back, so it is also kept in this
+// browser's storage: a reload, a tapped link or the app being closed does not lose it.
+// This session's lines are saved under LOG_KEY; on the next load they move to LOG_EARLIER_KEY.
+const LOG_KEY = 'obd-reader-log';
+const LOG_EARLIER_KEY = 'obd-reader-log-earlier';
+const LOG_KEEP_HEAD = 300; // connect, GATT table and probe
+const LOG_KEEP_TAIL = 1700;
+const LOG_KEEP_EARLIER = 4000;
+const earlierLines = [];
+let logSaved = true;
+
+function saveLog() {
+  if (logSaved) return;
+  logSaved = true;
+  const lines =
+    logLines.length > LOG_KEEP_HEAD + LOG_KEEP_TAIL
+      ? [...logLines.slice(0, LOG_KEEP_HEAD), '(… lines left out …)', ...logLines.slice(-LOG_KEEP_TAIL)]
+      : logLines;
+  try {
+    localStorage.setItem(LOG_KEY, lines.join('\n'));
+  } catch {
+    /* storage full or not allowed: the log still lives in memory */
+  }
+}
+
+function restoreLog() {
+  try {
+    const before = [localStorage.getItem(LOG_EARLIER_KEY), localStorage.getItem(LOG_KEY)].filter(Boolean).join('\n');
+    if (!before) return;
+    earlierLines.push(...before.split('\n').slice(-LOG_KEEP_EARLIER), '--- page reloaded: the lines above are from an earlier session ---');
+    localStorage.setItem(LOG_EARLIER_KEY, earlierLines.join('\n'));
+    localStorage.removeItem(LOG_KEY);
+  } catch {
+    /* storage not allowed */
+  }
+}
+
+function forgetLog() {
+  logLines.length = 0;
+  earlierLines.length = 0;
+  try {
+    localStorage.removeItem(LOG_KEY);
+    localStorage.removeItem(LOG_EARLIER_KEY);
+  } catch {
+    /* storage not allowed */
+  }
+}
+
 function log(text) {
   const t = ((Date.now() - started) / 1000).toFixed(3).padStart(8);
   logLines.push(`${t}  ${text}`);
-  if (logLines.length > 20000) logLines.splice(0, logLines.length - 20000);
+  logSaved = false;
+  if (logLines.length > 20000) logLines.splice(LOG_KEEP_HEAD, logLines.length - 20000);
   if (!logRenderQueued) {
     logRenderQueued = true;
     requestAnimationFrame(() => {
       logRenderQueued = false;
       const el = $('log');
-      el.textContent = logLines.slice(-400).join('\n');
+      const shown = logLines.length >= 400 ? logLines : earlierLines.concat(logLines);
+      el.textContent = shown.slice(-400).join('\n');
       el.scrollTop = el.scrollHeight;
     });
   }
@@ -62,7 +112,7 @@ function report() {
     `Car: ${state.car ? JSON.stringify(state.car) : '-'}`,
     '',
   ];
-  return head.concat(logLines).join('\n');
+  return head.concat(earlierLines, logLines).join('\n');
 }
 
 // ---------- status & busy ----------
@@ -224,9 +274,11 @@ function renderCodes(status, codes) {
   let html = '';
   for (const [kind, title, help] of kinds) {
     const r = codes[kind];
-    html += `<h2 style="margin-top:14px">${title} (${r.codes.length})</h2><p class="muted" style="margin:0">${help}</p>`;
+    // A read that failed has no count: "0" would say the car is clean.
+    const count = r.error && !r.codes.length ? '?' : r.codes.length;
+    html += `<h2 style="margin-top:14px">${title} (${count})</h2><p class="muted" style="margin:0">${help}</p>`;
     if (!r.supported) html += '<p class="muted">Not supported by this car.</p>';
-    else if (r.error) html += `<p class="muted">Error: ${escape(r.error)}</p>`;
+    else if (r.error) html += `<p class="read-error">Could not read these codes: ${escape(r.error)}. Tap Read codes to try again.</p>`;
     if (r.codes.length) {
       html += '<ul class="codes">';
       for (const { ecu, code } of r.codes) {
@@ -336,7 +388,9 @@ function renderFreeze() {
   const f = state.freeze;
   if (!f) return;
   if (!f.code) {
-    $('freeze').innerHTML = '<p>No freeze frame stored. There may be no confirmed code, or the codes were cleared.</p>';
+    $('freeze').innerHTML = f.error
+      ? `<p class="read-error">Could not read the freeze frame: ${escape(f.error)}. Tap Read freeze frame to try again.</p>`
+      : '<p>No freeze frame stored. There may be no confirmed code, or the codes were cleared.</p>';
     return;
   }
   const d = describeDtc(f.code);
@@ -438,7 +492,7 @@ function init() {
   $('btn-share').onclick = shareLog;
   $('btn-copy').onclick = () => copyLog();
   $('btn-log-clear').onclick = () => {
-    logLines.length = 0;
+    forgetLog();
     $('log').textContent = '';
     $('log-export').hidden = true;
   };
@@ -459,6 +513,10 @@ function init() {
     renderLiveTable();
   });
   for (const b of document.querySelectorAll('#tabs button')) b.onclick = () => selectTab(b.dataset.tab);
+  restoreLog();
+  setInterval(saveLog, 5000);
+  addEventListener('pagehide', saveLog);
+  document.addEventListener('visibilitychange', () => document.hidden && saveLog());
   log(`OBD Reader ${VERSION} loaded. ${BleAdapter.available() ? 'Web Bluetooth available.' : 'No Web Bluetooth.'}`);
   updateButtons();
 }

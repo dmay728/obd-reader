@@ -13,10 +13,17 @@ What it does:
 
 1. Install **Bluefy – Web BLE Browser** from the App Store.
 2. Plug the HT500 into the car's OBD port (under the dash, driver's side) and turn the key to ON.
-3. In Bluefy, open the page: `https://dmay728.github.io/obd-reader/`
-4. Tap **Connect adapter** and pick the HT500 from the list.
+3. Close the RepairSolutions2 app if it is open (swipe it away). The dongle talks to one app at a time and hides from the others while connected.
+4. In Bluefy, open the page: `https://dmay728.github.io/obd-reader/`
+5. Tap **Connect adapter** and pick the dongle from the list. Its name may not say HT500; if you can't tell which entry it is, unplug the dongle, see which entry goes away, and plug it back in.
 
 If the page says the adapter doesn't speak ELM327, open the **Log** tab, tap **Share log** and send the log to Claude. The HT500 is built for Innova's RepairSolutions2 app and may use Innova's own protocol; the log shows what it offers.
+
+If the page says **no data service found**, the dongle uses a Bluetooth service the page doesn't ask for, and a web page can't see those. Install the free **nRF Connect** (or **LightBlue**) app, connect to the dongle there, and screenshot its list of services. Type the long service UUIDs into **Advanced** on the page and reconnect, or send the screenshot to Claude.
+
+The log is kept on the phone until you tap **Clear** on the Log tab, so reloading the page or leaving it doesn't lose it. It contains the car's VIN once that has been read.
+
+If a list of codes can't be read, the page says so and shows `?` for the count. It never shows a failed read as "0 codes".
 
 Clearing codes also erases the freeze frame and resets the readiness monitors, so the car can fail an emissions inspection until it has been driven enough to set them again.
 
@@ -35,7 +42,7 @@ Clearing codes also erases the freeze frame and resets the readiness monitors, s
 
 ## Development
 
-Node 20 or newer, no dependencies:
+Node 22 or newer, no dependencies:
 
 ```
 npm test

@@ -150,6 +150,36 @@ export function parseResponse(raw, command, protocol) {
   return { messages, error, lines };
 }
 
+const requestBytes = (command) => (command.replace(/\s+/g, '').match(/../g) ?? []).map((h) => parseInt(h, 16));
+
+/**
+ * True if any message is a positive reply to `command`: its service (and PID, when it has one).
+ * Messages that are neither this nor a refusal (see refusalCode) belong to some other request.
+ */
+export function answersCommand(messages, command) {
+  const [service, pid] = requestBytes(command);
+  for (const msgs of messages.values()) {
+    for (const msg of msgs) {
+      if (msg[0] === service + 0x40 && (pid === undefined || msg[1] === pid)) return true;
+    }
+  }
+  return false;
+}
+
+/**
+ * The response code of the car's refusal of `command` ("7F <service> <code>"), or null.
+ * 0x78 ("still working, answer follows") is not a refusal.
+ */
+export function refusalCode(messages, command) {
+  const [service] = requestBytes(command);
+  for (const msgs of messages.values()) {
+    for (const msg of msgs) {
+      if (msg[0] === 0x7f && msg[1] === service && msg.length >= 3 && msg[2] !== 0x78) return msg[2];
+    }
+  }
+  return null;
+}
+
 /**
  * Extract DTCs from service 03 / 07 / 0A responses.
  * CAN responses carry a count byte after the service byte; older protocols send up to three

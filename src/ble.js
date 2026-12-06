@@ -60,15 +60,16 @@ const KNOWN_WRITE = [
  * Returns { service, char, reason } or null.
  */
 export function chooseWriteCharacteristic(services) {
-  const canWrite = (c) => c.properties.write || c.properties.writeWithoutResponse;
-  const canNotify = (c) => c.properties.notify || c.properties.indicate;
+  // A browser may not report properties at all; a known channel is then trusted by its UUID.
+  const canWrite = (c) => c.properties?.write || c.properties?.writeWithoutResponse;
+  const canNotify = (c) => c.properties?.notify || c.properties?.indicate;
   for (const [svc, chr, name] of KNOWN_WRITE) {
     const s = services.find((x) => x.uuid === svc);
-    const c = s?.chars.find((x) => shortUuid(x.uuid) === chr && canWrite(x));
+    const c = s?.chars.find((x) => shortUuid(x.uuid) === chr && (canWrite(x) || !x.properties));
     if (c) return { service: svc, char: c, reason: name };
   }
   // Unknown layout: a service with both a writable and a notifying characteristic, else any writable one.
-  const pick = (s) => s.chars.find((c) => c.properties.writeWithoutResponse) ?? s.chars.find(canWrite);
+  const pick = (s) => s.chars.find((c) => c.properties?.writeWithoutResponse) ?? s.chars.find(canWrite);
   const both = services.find((s) => s.chars.some(canWrite) && s.chars.some(canNotify));
   if (both) return { service: both.uuid, char: pick(both), reason: 'guessed: service with write and notify' };
   const any = services.find((s) => s.chars.some(canWrite));
@@ -77,6 +78,7 @@ export function chooseWriteCharacteristic(services) {
 
 function props(c) {
   const p = c.properties;
+  if (!p) return ['properties not reported'];
   return ['read', 'write', 'writeWithoutResponse', 'notify', 'indicate'].filter((k) => p[k]);
 }
 
@@ -136,19 +138,19 @@ export class BleAdapter {
     }
     if (!candidates.length) {
       throw new Error(
-        'No data service found. The adapter may use a service this page does not list yet: add its UUID under "Advanced" and reconnect.',
+        'No data service found. A web page only sees the Bluetooth services it asks for by UUID, and this adapter uses one the page does not list. Read its service UUIDs with a free scanner app (nRF Connect or LightBlue), add them under "Advanced" and reconnect.',
       );
     }
 
     const choice = chooseWriteCharacteristic(candidates.map((c) => ({ uuid: c.sUuid, chars: c.chars })));
-    if (!choice) throw new Error('Found the adapter, but no characteristic accepts writes.');
+    if (!choice) throw new Error('Found the adapter, but no characteristic is known to accept writes. Share the log (Log tab).');
     this.writeChar = choice.char;
     this.log(`Write characteristic: ${choice.service}/${shortUuid(choice.char.uuid)} (${choice.reason})`);
 
     // Listen on every notifying characteristic outside the standard services, so nothing the
     // adapter sends is missed while we learn which one carries replies.
     for (const { sUuid, chars } of candidates) {
-      for (const c of chars.filter((c) => c.properties.notify || c.properties.indicate)) {
+      for (const c of chars.filter((c) => !c.properties || c.properties.notify || c.properties.indicate)) {
         try {
           await c.startNotifications();
           const label = `${sUuid}/${shortUuid(c.uuid)}`;
@@ -182,7 +184,7 @@ export class BleAdapter {
   async write(bytes) {
     const c = this.writeChar;
     if (!c) throw new Error('Not connected');
-    if (c.properties.writeWithoutResponse && c.writeValueWithoutResponse) return c.writeValueWithoutResponse(bytes);
+    if (c.properties?.writeWithoutResponse && c.writeValueWithoutResponse) return c.writeValueWithoutResponse(bytes);
     if (c.writeValueWithResponse) return c.writeValueWithResponse(bytes);
     return c.writeValue(bytes);
   }
