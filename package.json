@@ -1,0 +1,13 @@
+{
+  "name": "obd-reader",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Read OBD-II codes, live data and freeze frame from a BLE OBD adapter in the Bluefy browser on iPhone",
+  "type": "module",
+  "scripts": {
+    "test": "node --test \"test/*.test.mjs\""
+  },
+  "engines": {
+    "node": ">=20"
+  }
+}
