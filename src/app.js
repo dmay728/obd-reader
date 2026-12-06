@@ -328,12 +328,13 @@ async function clearCodes() {
   await run('Clearing codes', async () => {
     const r = await state.session.clearCodes();
     log(`Clear: ${JSON.stringify(r)}`);
-    if (!r.ok) throw new Error(r.error ?? 'the car did not confirm');
-    // The clear also erased the car's freeze frame, so the one read earlier is no longer stored.
+    if (!r.ok && !r.partial) throw new Error(r.error ?? 'the car did not confirm');
+    // A clear also erases the freeze frame, so the one read earlier may no longer be stored.
     state.freeze = null;
-    $('freeze').innerHTML = '<p class="muted">The codes were cleared, which also erased the freeze frame.</p>';
+    $('freeze').innerHTML = `<p class="muted">The codes were cleared${r.partial ? ' in part' : ''}, which also erases the freeze frame. Read it again to see what is stored now.</p>`;
     await readCodes();
-    setStatus('Codes cleared.');
+    if (r.partial) setStatus(`Not everything was cleared: ${r.error}. The codes below are what the car reports now.`, true);
+    else setStatus('Codes cleared.');
   });
 }
 

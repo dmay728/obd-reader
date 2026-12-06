@@ -187,18 +187,23 @@ export function answersCommand(messages, command) {
   return false;
 }
 
+/** Refusal codes that only say "this ECU does not have that": service, form or item not supported. */
+export const NOT_SUPPORTED_CODES = [0x11, 0x12, 0x31];
+
 /**
- * The response code of the car's refusal of `command` ("7F <service> <code>"), or null.
- * 0x78 ("still working, answer follows") is not a refusal.
+ * The response code of an ECU's refusal of `command` ("7F <service> <code>"), or null.
+ * 0x78 ("still working, answer follows") is not a refusal. When several ECUs refuse, a code
+ * that is more than "not supported" is preferred, since it is the one the user must hear about.
  */
 export function refusalCode(messages, command) {
   const [service] = requestBytes(command);
+  const codes = [];
   for (const msgs of messages.values()) {
     for (const msg of msgs) {
-      if (msg[0] === 0x7f && msg[1] === service && msg.length >= 3 && msg[2] !== 0x78) return msg[2];
+      if (msg[0] === 0x7f && msg[1] === service && msg.length >= 3 && msg[2] !== 0x78) codes.push(msg[2]);
     }
   }
-  return null;
+  return codes.find((c) => !NOT_SUPPORTED_CODES.includes(c)) ?? codes[0] ?? null;
 }
 
 /**

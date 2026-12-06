@@ -1,6 +1,6 @@
 // High-level OBD-II session over an ELM327-style command link.
 
-import { answersCommand, refusalCode, cleanResponse, parseResponse, extractDtcs, extractPid, extractVin, isCanProtocol } from './elm.js';
+import { NOT_SUPPORTED_CODES, answersCommand, refusalCode, cleanResponse, parseResponse, extractDtcs, extractPid, extractVin, isCanProtocol } from './elm.js';
 import { PIDS, decodeMonitorStatus, decodeSupported } from './pids.js';
 import { decodeDtc } from './dtc.js';
 
@@ -110,8 +110,9 @@ export class ObdSession {
    * Send an OBD request. Returns the parsed reply plus `problem`: null when a message answers
    * the request or the adapter gave an ELM error (in `error`), otherwise why there is no answer.
    * Callers must report a problem, never treat it as "nothing to report". A reply that was cut
-   * short is a problem even though part of it was read. `refused` is the car's response code
-   * when it refused the request, else null.
+   * short is a problem even though part of it was read, and so is one ECU's refusal even though
+   * another ECU answered. `refused` is the refusal's response code, else null. An ECU that only
+   * says it does not have the service, while another ECU answers, is neither.
    * A reply to some other request means we are out of step with the adapter (a late reply
    * arrived), so the line is left to go quiet and the request is sent once more.
    */
@@ -128,9 +129,12 @@ export class ObdSession {
     const res = await this.#send(cmd, timeoutMs);
     const parsed = parseResponse(res.text, cmd, this.protocol);
     const answered = answersCommand(parsed.messages, cmd);
-    const refused = answered ? null : refusalCode(parsed.messages, cmd);
+    let refused = refusalCode(parsed.messages, cmd);
+    if (answered && NOT_SUPPORTED_CODES.includes(refused)) refused = null;
     let problem = null;
-    if (refused !== null) problem = `the car refused the request (${REFUSALS[refused] ?? `code ${hex(refused)}`})`;
+    if (refused !== null) {
+      problem = `${answered ? 'one of the car\'s computers' : 'the car'} refused the request (${REFUSALS[refused] ?? `code ${hex(refused)}`})`;
+    }
     else if (parsed.incomplete) problem = 'the reply was cut short';
     else if (!answered && !parsed.error) {
       if (parsed.messages.size) problem = OUT_OF_STEP;
@@ -205,11 +209,16 @@ export class ObdSession {
     return out;
   }
 
-  /** Clear codes and freeze frame (service 04). Engine off, key on. */
+  /**
+   * Clear codes and freeze frame (service 04). Engine off, key on. Returns { ok, partial, error }:
+   * ok when the car confirmed and nothing went wrong; partial when some ECU confirmed but another
+   * refused or its reply was lost, so codes may remain there.
+   */
   async clearCodes() {
     const res = await this.#request('04', 10000);
-    const ok = [...res.messages.values()].some((msgs) => msgs.some((m) => m[0] === 0x44));
-    return { ok, error: res.error ?? res.problem };
+    const confirmed = [...res.messages.values()].some((msgs) => msgs.some((m) => m[0] === 0x44));
+    const error = res.error ?? res.problem;
+    return { ok: confirmed && !error, partial: confirmed && !!error, error };
   }
 
   async vin() {
@@ -258,7 +267,7 @@ export class ObdSession {
       }
     }
     const problems = [];
-    if (dtcRes.problem) problems.push(`another ECU's reply did not arrive whole (${dtcRes.problem})`);
+    if (dtcRes.problem) problems.push(`another ECU did not answer properly (${dtcRes.problem})`);
     if (list.error) problems.push(`the list of saved readings could not be read in full (${list.error})`);
     if (missed.length) problems.push(`no usable reply for ${missed.join(', ')}`);
     return { code, ecu, values, others, error: problems.join('; ') || null };

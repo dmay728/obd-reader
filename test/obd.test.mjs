@@ -182,7 +182,7 @@ test('session against a simulated ELM327 on a CAN car', async () => {
     ],
   );
 
-  assert.deepEqual(await s.clearCodes(), { ok: true, error: null });
+  assert.deepEqual(await s.clearCodes(), { ok: true, partial: false, error: null });
   assert.ok(link.sent.includes('ATH1'));
 });
 
@@ -483,4 +483,32 @@ test('a status reply that is cut short for one ECU is an error, not a partial to
   assert.equal(status.milOn, undefined);
   assert.match((await s.supported()).error, /cut short/i);
   assert.match((await s.freezeFrame()).error, /cut short/i); // not "no freeze frame stored"
+});
+
+test('one ECU refusing is not hidden by another ECU answering', async () => {
+  const session = async (car) => {
+    const s = new ObdSession(simulatedLink('elm', () => {}, { car }), { timeScale: 0.05 });
+    await s.probe();
+    s.protocol = '6';
+    return s;
+  };
+  // The engine ECU refuses the clear (conditions not correct); another ECU clears.
+  let s = await session({ '04': '7E8 03 7F 04 22 00 00 00 00\r7E9 01 44 00 00 00 00 00 00' });
+  const cleared = await s.clearCodes();
+  assert.equal(cleared.ok, false);
+  assert.equal(cleared.partial, true);
+  assert.match(cleared.error, /refused.*conditions not correct/i);
+
+  // The same for a code read: the codes that came are kept, and the refusal is reported.
+  s = await session({ '03': '7E8 04 43 01 01 33 00 00 00\r7E9 03 7F 03 22 00 00 00 00' });
+  let codes = await s.readCodes();
+  assert.deepEqual(codes.stored.codes.map((c) => c.code), ['P0133']);
+  assert.match(codes.stored.error, /refused.*conditions not correct/i);
+
+  // An ECU that simply does not have the service is not a failure when another one answers.
+  s = await session({ '03': '7E8 04 43 01 01 33 00 00 00\r7E9 03 7F 03 11 00 00 00 00' });
+  codes = await s.readCodes();
+  assert.deepEqual(codes.stored.codes.map((c) => c.code), ['P0133']);
+  assert.equal(codes.stored.error, null);
+  assert.equal(codes.stored.supported, true);
 });
