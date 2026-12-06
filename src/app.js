@@ -19,6 +19,7 @@ const state = {
   car: null,
   vin: null,
   supported: [],
+  supportedError: null,
   selected: new Set(),
   live: false,
   liveValues: new Map(),
@@ -216,8 +217,10 @@ async function connect() {
 
 /** Forget everything read over the previous connection, on screen too: it may be another car's. */
 function resetReadings() {
-  state.probe = state.car = state.vin = state.voltage = state.freeze = null;
+  state.probe = state.car = state.vin = state.voltage = state.freeze = state.deviceName = null;
+  $('adapter-card').hidden = true;
   state.supported = [];
+  state.supportedError = null;
   state.selected = new Set();
   state.liveValues.clear();
   $('not-elm').hidden = true;
@@ -241,8 +244,10 @@ async function connectCar() {
   state.vin = await state.session.vin();
   renderAdapter();
   await readCodes();
-  state.supported = await state.session.supportedPids();
-  log(`Supported live PIDs: ${state.supported.map((p) => p.toString(16).padStart(2, '0')).join(' ')}`);
+  const live = await state.session.supported();
+  state.supported = live.pids;
+  state.supportedError = live.error;
+  log(`Supported live PIDs: ${state.supported.map((p) => p.toString(16).padStart(2, '0')).join(' ')}${live.error ? ` (list may be incomplete: ${live.error})` : ''}`);
   state.selected = new Set(DEFAULT_LIVE.filter((p) => state.supported.includes(p)));
   renderLiveChoices();
   setStatus('Connected to the car.');
@@ -289,7 +294,7 @@ function renderCodes(status, codes) {
     const r = codes[kind];
     // A read that failed has no count ("0" would say the car is clean), and one that was cut
     // short has at least the codes that arrived.
-    const count = !r.error ? r.codes.length : r.codes.length ? `${r.codes.length}+` : '?';
+    const count = !r.supported ? '–' : !r.error ? r.codes.length : r.codes.length ? `${r.codes.length}+` : '?';
     html += `<h2 style="margin-top:14px">${title} (${count})</h2><p class="muted" style="margin:0">${help}</p>`;
     if (!r.supported) html += '<p class="muted">Not supported by this car.</p>';
     else if (r.error) {
@@ -324,6 +329,9 @@ async function clearCodes() {
     const r = await state.session.clearCodes();
     log(`Clear: ${JSON.stringify(r)}`);
     if (!r.ok) throw new Error(r.error ?? 'the car did not confirm');
+    // The clear also erased the car's freeze frame, so the one read earlier is no longer stored.
+    state.freeze = null;
+    $('freeze').innerHTML = '<p class="muted">The codes were cleared, which also erased the freeze frame.</p>';
     await readCodes();
     setStatus('Codes cleared.');
   });
@@ -332,13 +340,18 @@ async function clearCodes() {
 // ---------- live data ----------
 function renderLiveChoices() {
   const pids = state.supported.filter((p) => PIDS[p]);
+  // A list that could not be read (in full) is not the same as a car that offers nothing more.
+  const gap = state.supportedError
+    ? `<span class="read-error" style="grid-column:1/-1">The list of readings ${pids.length ? 'may be incomplete' : 'could not be read'}: ${escape(state.supportedError)}. Disconnect and connect again to retry.</span>`
+    : '';
   if (!pids.length) {
-    $('live-choices').innerHTML = '<span class="muted">The car reported no live readings this page knows.</span>';
+    $('live-choices').innerHTML = gap || '<span class="muted">The car reported no live readings this page knows.</span>';
     return;
   }
-  $('live-choices').innerHTML = pids
-    .map((p) => `<label><input type="checkbox" data-pid="${p}" ${state.selected.has(p) ? 'checked' : ''}> ${escape(PIDS[p].name)}</label>`)
-    .join('');
+  $('live-choices').innerHTML =
+    pids
+      .map((p) => `<label><input type="checkbox" data-pid="${p}" ${state.selected.has(p) ? 'checked' : ''}> ${escape(PIDS[p].name)}</label>`)
+      .join('') + gap;
   renderLiveTable();
 }
 
@@ -402,7 +415,7 @@ async function readFreeze() {
     state.freeze = await state.session.freezeFrame();
     log(`Freeze frame: ${JSON.stringify(state.freeze)}`);
     renderFreeze();
-    setStatus('Freeze frame read.');
+    setStatus(state.freeze.error ? 'Freeze frame read, but not all of it.' : 'Freeze frame read.');
   });
 }
 
@@ -419,7 +432,13 @@ function renderFreeze() {
   const rows = f.values
     .map((v) => `<tr><td>${escape(v.name)}</td><td class="v">${escape(formatValue(v.value, v.unit, state.units))}</td></tr>`)
     .join('');
-  $('freeze').innerHTML = `<p>Saved when <span class="code">${f.code}</span> set: ${escape(d.text)}</p><table>${rows}</table>`;
+  const gap = f.error
+    ? `<p class="read-error">This snapshot is incomplete: ${escape(f.error)}. Tap Read freeze frame to try again.</p>`
+    : '';
+  const others = f.others.length
+    ? `<p class="muted">Not shown: ${f.others.map((o) => `ECU ${escape(o.ecu)} also saved a freeze frame, for ${o.code}`).join('; ')}.</p>`
+    : '';
+  $('freeze').innerHTML = `<p>Saved by ECU ${escape(f.ecu)} when <span class="code">${f.code}</span> set: ${escape(d.text)}</p>${gap}<table>${rows}</table>${others}`;
 }
 
 // ---------- log tab ----------

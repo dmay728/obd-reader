@@ -344,3 +344,88 @@ test('a multi-frame reply that is cut short is reported, not shown as the whole 
   assert.equal(codes.pending.error, null);
   assert.equal(await s.vin(), null); // three characters of a VIN are not a VIN
 });
+
+test('a freeze frame whose readings could not all be read says so', async () => {
+  const session = async (options) => {
+    const s = new ObdSession(simulatedLink('elm', () => {}, options), { timeScale: 0.01 });
+    await s.probe();
+    s.protocol = '6';
+    return s;
+  };
+  // The code is read, but the list of saved readings gets no reply.
+  let ff = await (await session({ drop: ['020000'] })).freezeFrame();
+  assert.equal(ff.code, 'P0133');
+  assert.deepEqual(ff.values, []);
+  assert.match(ff.error, /no reply/i);
+  // One reading gets no reply: the others are kept and the gap is named.
+  ff = await (await session({ drop: ['020400'] })).freezeFrame();
+  assert.deepEqual(ff.values.map((v) => v.pid), [0x05]);
+  assert.match(ff.error, /Engine load/);
+  // Nothing missing: no error.
+  ff = await (await session({})).freezeFrame();
+  assert.equal(ff.error, null);
+});
+
+test('freeze frame readings come from the ECU that stored the code', async () => {
+  // Two ECUs hold a freeze frame. 7E8 saved coolant temp (05) for P0133; 7E9 saved engine
+  // load (04) for P0700. 7E9's load must not be shown as a condition of P0133.
+  const car = {
+    '020200': '7E8 05 42 02 00 01 33 00 00\r7E9 05 42 02 00 07 00 00 00',
+    '020000': '7E8 07 42 00 00 08 00 00 00\r7E9 07 42 00 00 10 00 00 00',
+    '020400': '7E9 04 42 04 00 80 00 00 00',
+    '020500': '7E8 04 42 05 00 5A 00 00 00\r7E9 04 42 05 00 FF 00 00 00',
+  };
+  const link = simulatedLink('elm', () => {}, { car });
+  const s = new ObdSession(link, { timeScale: 0.05 });
+  await s.probe();
+  s.protocol = '6';
+  const ff = await s.freezeFrame();
+  assert.equal(ff.code, 'P0133');
+  assert.equal(ff.ecu, '7E8');
+  assert.deepEqual(ff.values.map((v) => [v.pid, v.value]), [[0x05, 50]]);
+  assert.deepEqual(ff.others, [{ ecu: '7E9', code: 'P0700' }]);
+  assert.equal(ff.error, null);
+  assert.ok(!link.sent.includes('020400')); // 7E8 did not save that reading
+
+  // An ECU with no freeze frame answering first must not hide another ECU's.
+  const second = { ...car, '020200': '7E8 05 42 02 00 00 00 00 00\r7E9 05 42 02 00 07 00 00 00' };
+  const s2 = new ObdSession(simulatedLink('elm', () => {}, { car: second }), { timeScale: 0.05 });
+  await s2.probe();
+  s2.protocol = '6';
+  const ff2 = await s2.freezeFrame();
+  assert.equal(ff2.code, 'P0700');
+  assert.equal(ff2.ecu, '7E9');
+  assert.deepEqual(ff2.values.map((v) => v.pid), [0x04]);
+});
+
+test('the list of supported readings reports when it could not be read in full', async () => {
+  // The first range says more follow (bit for 0x20), but the next range gets no reply.
+  const car = { '0100': '7E8 06 41 00 BE 3F A8 13 00', '0120': undefined };
+  const link = simulatedLink('elm', () => {}, { car, drop: ['0120'] });
+  const s = new ObdSession(link, { timeScale: 0.01 });
+  await s.probe();
+  s.protocol = '6';
+  const list = await s.supported();
+  assert.ok(list.pids.includes(0x0c));
+  assert.match(list.error, /no reply/i);
+});
+
+test('readiness is combined across ECUs, whichever answers first', async () => {
+  // 7E9 (no monitors of its own) answers before the engine ECU, whose EVAP monitor is not ready.
+  const car = { '0101': '7E9 06 41 01 00 00 00 00 00\r7E8 06 41 01 82 07 65 04 00' };
+  const s = new ObdSession(simulatedLink('elm', () => {}, { car }), { timeScale: 0.05 });
+  await s.probe();
+  s.protocol = '6';
+  const status = await s.status();
+  assert.equal(status.milOn, true);
+  const byName = Object.fromEntries(status.monitors.map((m) => [m.name, m.ready]));
+  assert.equal(byName['EVAP system'], false);
+  assert.equal(byName.Catalyst, true);
+});
+
+test('the car counts as connected only when it answered the 0100 request', async () => {
+  const noAnswer = { '0100': 'SEARCHING...\r7E8 03 7F 01 11 00 00 00 00' };
+  const s = new ObdSession(simulatedLink('elm', () => {}, { car: noAnswer }), { timeScale: 0.05 });
+  await s.probe();
+  assert.equal((await s.connectVehicle()).ok, false);
+});

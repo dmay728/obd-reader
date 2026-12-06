@@ -30,7 +30,7 @@ with sync_playwright() as p:
         page = b.new_page(viewport={'width': 390, 'height': 844}, device_scale_factor=2)
         page.on('console', lambda m: m.type == 'error' and errors.append(m.text))
         page.on('pageerror', lambda e: errors.append(str(e)))
-        drop = ['03'] if kind == 'no-reply-to-03' else []
+        drop = ['03', '020400'] if kind == 'no-reply-to-03' else []
         mock_kind = 'silent' if kind == 'silent' else 'elm'
         page.add_init_script(f"window.__MOCK_KIND = {json.dumps(mock_kind)}; window.__MOCK_DROP = {json.dumps(drop)};\n" + mock)
         page.goto(f'http://127.0.0.1:{PORT}/index.html')
@@ -43,6 +43,14 @@ with sync_playwright() as p:
                 errors.append('a stored-code read with no reply was not shown as an error')
             if 'Pending codes (1)' not in codes:
                 errors.append('pending codes were not read after the failed stored-code read')
+            # A freeze frame with a reading that got no reply must say it is incomplete.
+            page.click('[data-tab=freeze]')
+            page.click('#btn-freeze')
+            page.wait_for_function("document.getElementById('status').textContent.includes('Freeze frame read')", timeout=30000)
+            freeze = page.inner_text('#freeze')
+            print('freeze with a gap:', freeze.replace('\n', ' | ')[:220])
+            if 'P0133' not in freeze or 'incomplete' not in freeze or 'Engine load' not in freeze:
+                errors.append('a freeze frame with a missing reading was not marked incomplete')
         elif kind == 'elm':
             page.wait_for_function("document.getElementById('status').textContent.includes('Connected to the car')", timeout=30000)
             print('status:', page.inner_text('#status'))
@@ -75,6 +83,9 @@ with sync_playwright() as p:
             page.click('#btn-clear-yes')
             page.wait_for_function("document.getElementById('status').textContent.includes('Codes cleared')", timeout=15000)
             print('after clear:', page.inner_text('#status'))
+            # Clearing codes erases the car's freeze frame, so the one on screen must go too.
+            if 'P0133' in page.inner_text('#freeze') or 'Engine load' in page.inner_text('#freeze'):
+                errors.append('the freeze frame read before clearing is still shown after the clear')
             print('optionalServices count:', page.evaluate('window.__requestOpts.optionalServices.length'))
             # Reconnecting must not leave the previous connection's readings on screen.
             page.evaluate("window.__MOCK_SILENT_NEXT = true")

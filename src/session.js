@@ -98,7 +98,7 @@ export class ObdSession {
     // Re-parse now that the header layout (11-bit, 29-bit or legacy) is known.
     const parsed = parseResponse(first.raw, '0100', this.protocol);
     return {
-      ok: parsed.messages.size > 0,
+      ok: answersCommand(parsed.messages, '0100'),
       error: parsed.error,
       protocol: this.protocol,
       protocolName: PROTOCOLS[this.protocol?.toUpperCase()] ?? (this.protocol ? `Protocol ${this.protocol}` : 'unknown'),
@@ -140,18 +140,31 @@ export class ObdSession {
     return { ...parsed, problem, refused, timedOut: res.timedOut, raw: res.text };
   }
 
-  /** Supported PIDs for service 01 (or 02, freeze frame 0). Returns a sorted array. */
-  async supportedPids(service = 0x01) {
+  /**
+   * Supported PIDs for service 01 (or 02, freeze frame 0). With `ecu`, only that ECU's answers
+   * count. Returns { pids, error }: pids is sorted; error is null, or why the list may be
+   * incomplete (a range that should have answered did not).
+   */
+  async supported(service = 0x01, ecu = null) {
     const all = new Set();
+    let error = null;
     for (let base = 0x00; base <= 0xc0; base += 0x20) {
       const cmd = service === 0x02 ? `02${hex(base)}00` : `01${hex(base)}`;
       const res = await this.#request(cmd);
-      const answers = extractPid(res.messages, service, base);
-      if (!answers.length) break;
+      const answers = extractPid(res.messages, service, base).filter((a) => !ecu || a.ecu === ecu);
+      if (!answers.length) {
+        error = failure(res);
+        break;
+      }
       for (const { data } of answers) decodeSupported(base, data).forEach((p) => all.add(p));
       if (!all.has(base + 0x20)) break;
     }
-    return [...all].filter((p) => p % 0x20 !== 0).sort((a, b) => a - b);
+    return { pids: [...all].filter((p) => p % 0x20 !== 0).sort((a, b) => a - b), error };
+  }
+
+  /** The sorted PID list of supported(), without its error. */
+  async supportedPids(service = 0x01) {
+    return (await this.supported(service)).pids;
   }
 
   /** MIL status, number of stored codes and readiness monitors (service 01 PID 01). */
@@ -159,13 +172,18 @@ export class ObdSession {
     const res = await this.#request('0101');
     const answers = extractPid(res.messages, 0x01, 0x01);
     if (!answers.length) return { error: res.error ?? res.problem ?? 'No answer' };
-    // Combine ECUs: MIL on if any ECU says so; counts add up.
+    // Combine ECUs: MIL on if any ECU says so; counts add up; a monitor is ready only if every
+    // ECU that runs it says so. Not every ECU runs monitors, and any of them may answer first.
     const decoded = answers.map(({ ecu, data }) => ({ ecu, ...decodeMonitorStatus(data) }));
+    const ready = new Map();
+    for (const d of decoded) {
+      for (const m of d.monitors) ready.set(m.name, (ready.get(m.name) ?? true) && m.ready);
+    }
     return {
       milOn: decoded.some((d) => d.milOn),
       dtcCount: decoded.reduce((n, d) => n + d.dtcCount, 0),
-      ignition: decoded[0].ignition,
-      monitors: decoded[0].monitors,
+      ignition: (decoded.find((d) => d.monitors.length) ?? decoded[0]).ignition,
+      monitors: [...ready].map(([name, isReady]) => ({ name, ready: isReady })),
       ecus: decoded,
     };
   }
@@ -207,23 +225,40 @@ export class ObdSession {
     return { pid, name: def.name, value: def.decode(first.data), unit: def.unit, ecu: first.ecu };
   }
 
-  /** Freeze frame 0: the code that stored it and every supported PID we know how to decode. */
+  /**
+   * Freeze frame 0: the code that stored it and every saved reading we know how to decode.
+   * Each ECU keeps its own freeze frame, so the readings are taken only from the ECU whose code
+   * is returned: the first ECU that has one. Returns { code, ecu, values, others, error }:
+   * others lists the other ECUs' freeze-frame codes ([{ ecu, code }], not read further);
+   * error is null, or what could not be read (the values are then incomplete).
+   */
   async freezeFrame() {
     const dtcRes = await this.#request('020200');
-    const [dtcAnswer] = extractPid(dtcRes.messages, 0x02, 0x02);
-    const code = dtcAnswer && dtcAnswer.data.length >= 2 ? decodeDtc(dtcAnswer.data[0], dtcAnswer.data[1]) : null;
-    if (!code) return { code: null, values: [], error: dtcAnswer ? null : failure(dtcRes) };
-    const pids = (await this.supportedPids(0x02)).filter((p) => PIDS[p]);
+    const answers = extractPid(dtcRes.messages, 0x02, 0x02);
+    const frames = answers
+      .map((a) => ({ ecu: a.ecu, code: a.data.length >= 2 ? decodeDtc(a.data[0], a.data[1]) : null }))
+      .filter((f) => f.code);
+    if (!frames.length) {
+      return { code: null, ecu: null, values: [], others: [], error: answers.length ? null : failure(dtcRes) };
+    }
+    const [{ ecu, code }, ...others] = frames;
+    const list = await this.supported(0x02, ecu);
     const values = [];
-    for (const pid of pids) {
+    const missed = [];
+    for (const pid of list.pids.filter((p) => PIDS[p])) {
       const res = await this.#request(`02${hex(pid)}00`);
-      const [answer] = extractPid(res.messages, 0x02, pid);
+      const answer = extractPid(res.messages, 0x02, pid).find((a) => a.ecu === ecu);
       const def = PIDS[pid];
       if (answer && answer.data.length >= def.bytes) {
         values.push({ pid, name: def.name, value: def.decode(answer.data), unit: def.unit });
+      } else {
+        missed.push(def.name);
       }
     }
-    return { code, values, error: null };
+    const problems = [];
+    if (list.error) problems.push(`the list of saved readings could not be read in full (${list.error})`);
+    if (missed.length) problems.push(`no usable reply for ${missed.join(', ')}`);
+    return { code, ecu, values, others, error: problems.join('; ') || null };
   }
 
   get isCan() {
