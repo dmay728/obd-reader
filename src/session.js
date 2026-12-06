@@ -153,10 +153,11 @@ export class ObdSession {
       const res = await this.#request(cmd);
       const answers = extractPid(res.messages, service, base).filter((a) => a.data.length >= 4 && (!ecu || a.ecu === ecu));
       if (!answers.length) {
-        error = failure(res);
+        error ??= failure(res);
         break;
       }
       for (const { data } of answers) decodeSupported(base, data).forEach((p) => all.add(p));
+      if (res.problem) error = res.problem; // some ECU's reply did not arrive whole
       if (!all.has(base + 0x20)) break;
     }
     return { pids: [...all].filter((p) => p % 0x20 !== 0).sort((a, b) => a - b), error };
@@ -171,7 +172,8 @@ export class ObdSession {
   async status() {
     const res = await this.#request('0101');
     const answers = extractPid(res.messages, 0x01, 0x01).filter((a) => a.data.length >= 4);
-    if (!answers.length) return { error: res.error ?? res.problem ?? 'No answer' };
+    // A total over the ECUs is only true if every reply arrived whole.
+    if (!answers.length || res.problem) return { error: res.problem ?? res.error ?? 'No answer' };
     // Combine ECUs: MIL on if any ECU says so; counts add up; a monitor is ready only if every
     // ECU that runs it says so. Not every ECU runs monitors, and any of them may answer first.
     const decoded = answers.map(({ ecu, data }) => ({ ecu, ...decodeMonitorStatus(data) }));
@@ -239,7 +241,7 @@ export class ObdSession {
       .map((a) => ({ ecu: a.ecu, code: a.data.length >= 2 ? decodeDtc(a.data[0], a.data[1]) : null }))
       .filter((f) => f.code);
     if (!frames.length) {
-      return { code: null, ecu: null, values: [], others: [], error: answers.length ? null : failure(dtcRes) };
+      return { code: null, ecu: null, values: [], others: [], error: dtcRes.problem ?? (answers.length ? null : failure(dtcRes)) };
     }
     const [{ ecu, code }, ...others] = frames;
     const list = await this.supported(0x02, ecu);
@@ -256,6 +258,7 @@ export class ObdSession {
       }
     }
     const problems = [];
+    if (dtcRes.problem) problems.push(`another ECU's reply did not arrive whole (${dtcRes.problem})`);
     if (list.error) problems.push(`the list of saved readings could not be read in full (${list.error})`);
     if (missed.length) problems.push(`no usable reply for ${missed.join(', ')}`);
     return { code, ecu, values, others, error: problems.join('; ') || null };

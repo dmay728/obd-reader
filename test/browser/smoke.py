@@ -65,6 +65,15 @@ with sync_playwright() as p:
             page.screenshot(path=str(OUT / 'obd-live.png'), full_page=True)
             page.click('#btn-live')
             page.wait_for_function("document.getElementById('btn-live').textContent.includes('Start')", timeout=15000)
+            # Stop followed at once by another tap must not start a second polling loop.
+            page.click('#btn-live')
+            page.wait_for_function("document.getElementById('live-rate').textContent.includes('Updating')", timeout=15000)
+            page.evaluate("const b = document.getElementById('btn-live'); b.click(); b.click();")
+            page.wait_for_timeout(1500)
+            if 'Start' not in page.inner_text('#btn-live'):
+                errors.append('tapping the live button twice quickly restarted live data while it was stopping')
+                page.click('#btn-live')
+            page.wait_for_function("document.getElementById('btn-live').textContent.includes('Start')", timeout=15000)
             # Unticking every reading while live data runs must stop it, not hang the page.
             page.click('#btn-live')
             page.wait_for_function("document.getElementById('live-rate').textContent.includes('Updating')", timeout=15000)

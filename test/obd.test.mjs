@@ -450,3 +450,37 @@ test('a reply with bytes or frames missing is reported as cut short', async () =
   assert.deepEqual(list.pids, []);
   assert.match(list.error, /cut short/i);
 });
+
+test('bytes after a gap in a multi-frame reply are not decoded', async () => {
+  // Seven codes over three frames. With the middle frame lost, appending the last frame to the
+  // first would shift the byte pairs and invent codes (P0104, P0100). Only what came before the
+  // gap may be used.
+  const first = '7E8 10 10 43 07 01 33 04 20';
+  const middle = '7E8 21 03 00 01 71 04 30 03';
+  const last = '7E8 22 01 04 01 00 00 00 00';
+  const codesOf = (raw) => {
+    const r = parseResponse(`${raw}\r>`, '03', '6');
+    return [r.incomplete, extractDtcs(r.messages, 0x43, '6').map((c) => c.code)];
+  };
+  assert.deepEqual(codesOf([first, middle, last].join('\r')), [false, ['P0133', 'P0420', 'P0300', 'P0171', 'P0430', 'P0301', 'P0401']]);
+  assert.deepEqual(codesOf([first, last].join('\r')), [true, ['P0133', 'P0420']]);
+  // A middle frame that lost some of its own bytes shifts everything after it just the same.
+  assert.deepEqual(codesOf([first, '7E8 21 03 00 01', last].join('\r')), [true, ['P0133', 'P0420', 'P0300']]);
+});
+
+test('a status reply that is cut short for one ECU is an error, not a partial total', async () => {
+  // 7E9 answers in full; the engine ECU (which has the light on) is cut short.
+  const car = {
+    '0101': '7E9 06 41 01 00 00 00 00 00\r7E8 06 41 01 82',
+    '0100': '7E9 06 41 00 98 18 80 11 00\r7E8 06 41 00 BE',
+    '020200': '7E9 05 42 02 00 00 00 00 00\r7E8 05 42 02',
+  };
+  const s = new ObdSession(simulatedLink('elm', () => {}, { car }), { timeScale: 0.05 });
+  await s.probe();
+  s.protocol = '6';
+  const status = await s.status();
+  assert.match(status.error, /cut short/i);
+  assert.equal(status.milOn, undefined);
+  assert.match((await s.supported()).error, /cut short/i);
+  assert.match((await s.freezeFrame()).error, /cut short/i); // not "no freeze frame stored"
+});

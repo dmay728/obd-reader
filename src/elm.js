@@ -108,11 +108,13 @@ export function parseFrames(lines, protocol) {
  * Returns { messages, incomplete }: messages is Map<ecu, Array<number[]>> in the order ECUs
  * first answered; incomplete is true when bytes or frames are missing: a frame shorter than
  * its declared length, a multi-frame message cut short, or frames lost from its start or
- * middle. What did arrive is still in messages, so the caller must say the data is partial.
+ * middle. What arrived before the first gap is still in messages, so the caller must say the
+ * data is partial. Nothing after a gap is kept: its bytes would be read at the wrong offsets.
  */
 export function assembleMessages(frames) {
   const out = new Map();
-  const pending = new Map(); // ecu -> { length, data, next: sequence number of the next frame }
+  // ecu -> { length, data, next: sequence number of the next frame, gap: a frame so far was short }
+  const pending = new Map();
   let incomplete = false;
   const push = (ecu, msg) => {
     if (!out.has(ecu)) out.set(ecu, []);
@@ -133,16 +135,23 @@ export function assembleMessages(frames) {
       if (bytes.length < 2 || pending.has(ecu)) incomplete = true; // no length, or the last one never finished
       if (bytes.length < 2) continue;
       const length = ((bytes[0] & 0x0f) << 8) | bytes[1];
-      pending.set(ecu, { length, data: bytes.slice(2), next: 1 });
+      pending.set(ecu, { length, data: bytes.slice(2), next: 1, gap: bytes.length < 8 });
     } else if (type === 2) {
       const p = pending.get(ecu);
       if (!p) {
-        incomplete = true; // its first frame is missing
+        incomplete = true; // its first frame is missing, or the message was ended at a gap
         continue;
       }
-      if ((bytes[0] & 0x0f) !== p.next) incomplete = true; // a frame in between is missing
+      if (p.gap || (bytes[0] & 0x0f) !== p.next) {
+        // A frame is missing, or the one before lost bytes: end the message at the gap.
+        incomplete = true;
+        push(ecu, p.data);
+        pending.delete(ecu);
+        continue;
+      }
       p.next = (p.next + 1) & 0x0f;
       p.data.push(...bytes.slice(1));
+      p.gap = bytes.length < 8;
       if (p.data.length >= p.length) {
         push(ecu, p.data.slice(0, p.length));
         pending.delete(ecu);

@@ -367,7 +367,12 @@ function renderLiveTable() {
 }
 
 async function toggleLive() {
-  if (state.live) return stopLive();
+  if (state.live) {
+    stopLive();
+    updateButtons(); // disabled until the running loop has finished its last request
+    return;
+  }
+  if (state.busy) return; // the previous run is still finishing: a second loop must not start
   if (!state.selected.size) {
     setStatus('Choose at least one reading under "Choose readings".', true);
     return;
